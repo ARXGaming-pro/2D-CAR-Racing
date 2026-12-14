@@ -1,0 +1,262 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+<title>ARX Gaming - Pro Smooth</title>
+<style>
+* { -webkit-tap-highlight-color: transparent; -webkit-touch-callout: none; -webkit-user-select: none; user-select: none; touch-action: none; }
+body { margin:0; overflow:hidden; background:#1b5e20; font-family: 'Segoe UI', sans-serif; }
+#ui-overlay { position:absolute; top:10px; left:15px; color:white; pointer-events: none; text-shadow: 2px 2px 4px #000; z-index:10; }
+#stats { position:absolute; top:10px; right:15px; text-align:right; color:white; z-index:10; }
+
+#controls { position:absolute; bottom:20px; width:100%; display:flex; justify-content: space-between; align-items:flex-end; padding: 0 15px; box-sizing: border-box; z-index: 20; }
+#wheel-wrapper { width:130px; height:130px; }
+#steering-wheel { width:100%; height:100%; background: url('https://cdn-icons-png.flaticon.com/512/3015/3015949.png'); background-size: cover; filter: invert(1); }
+
+.pedal-group { display:flex; gap:12px; align-items:flex-end; }
+.pedal { width:75px; border-radius:15px; color:white; font-weight:bold; display:flex; align-items:center; justify-content:center; border: 4px solid #333; box-shadow: 0 5px #111; }
+.accel { background: linear-gradient(#4caf50, #1b5e20); height: 130px; }
+.brake { background: linear-gradient(#f44336, #b71c1c); height: 85px; }
+
+.gear-group { position:absolute; bottom:180px; right:20px; display:flex; flex-direction:column; gap:8px; }
+.gear-btn { width:55px; height:55px; border-radius:50%; background:#444; border:2px solid #fff; color:white; font-weight:bold; box-shadow: 0 4px #222; }
+
+.overlay-menu { position:absolute; top:50%; left:50%; transform:translate(-50%,-50%); background:rgba(0,0,0,0.98); padding:25px; border-radius:20px; color:white; text-align:center; z-index:100; border:2px solid #4caf50; width: 85%; max-width: 400px; display:none; }
+.car-card { display:inline-block; width:80px; border:1px solid #555; border-radius:10px; margin:5px; padding:10px; background: #222; }
+.car-card.selected { border-color: #4caf50; background: #1b5e20; }
+.btn { background:#4caf50; padding:12px 20px; border:none; color:white; border-radius:10px; font-weight:bold; margin-top:10px; width:100%; }
+
+#fuel-bar { width:120px; height:10px; background:#444; border:1px solid #fff; border-radius:5px; margin-top:5px; overflow:hidden; }
+#fuel-fill { width:100%; height:100%; background:#4caf50; }
+</style>
+</head>
+<body>
+<canvas id="game"></canvas>
+
+<div id="start-menu" class="overlay-menu" style="display:block;">
+    <h2 style="color:#81c784; margin-top:0;">ARX GAMING PRO</h2>
+    <h3 id="wallet-display" style="color:#ffd700;">Cash: $0</h3>
+    <div id="vehicle-list"></div>
+    <div style="margin-top:10px;">
+        <button class="btn" onclick="buyUpgrade('engine')" style="width:48%; font-size:12px;">Engine Power</button>
+        <button class="btn" onclick="buyUpgrade('brakes')" style="width:48%; font-size:12px;">Brakes</button>
+    </div>
+    <button class="btn" style="font-size:20px; padding:15px;" onclick="startGame()">START RACE</button>
+</div>
+
+<div id="ui-overlay">
+  <div id="gear-info" style="font-size:18px; color:#ffeb3b; font-weight:bold;">GEAR: 1</div>
+  <div id="level-info" style="font-size:14px; color:#81c784;">LEVEL: 1</div>
+  <div id="fuel-bar"><div id="fuel-fill"></div></div>
+</div>
+
+<div id="stats">
+  <h1 id="score-display" style="margin:0; font-size:30px; color:#ffd700;">$0</h1>
+  <span id="speed-display">0 km/h</span>
+</div>
+
+<div class="gear-group">
+    <button class="gear-btn" ontouchstart="changeGear(1, event)">G+</button>
+    <button class="gear-btn" ontouchstart="changeGear(-1, event)">G-</button>
+</div>
+
+<div id="controls">
+  <div id="wheel-wrapper"><div id="steering-wheel"></div></div>
+  <div class="pedal-group">
+      <div class="pedal brake" id="btn-brake">BRAKE</div>
+      <div class="pedal accel" id="btn-accel">RACE</div>
+  </div>
+</div>
+
+<script>
+const canvas = document.getElementById("game");
+const ctx = canvas.getContext("2d");
+function resize(){ canvas.width = window.innerWidth; canvas.height = window.innerHeight; }
+resize(); window.addEventListener("resize", resize);
+
+let userData = JSON.parse(localStorage.getItem('arx_pro_fix_v2')) || {
+    cash: 0, owned: ['sedan'], selected: 'sedan', upgrades: { engine: 1, brakes: 1 }
+};
+function save() { localStorage.setItem('arx_pro_fix_v2', JSON.stringify(userData)); }
+
+const vehicles = {
+    sedan: { name: "SEDAN", price: 0, color: '#d32f2f', w: 46, h: 85, speed: 18 },
+    bike: { name: "BIKE", price: 1000, color: '#111', w: 20, h: 50, speed: 23 },
+    ambulance: { name: "MEDIC", price: 2500, color: '#fff', w: 55, h: 105, speed: 20 },
+    bus: { name: "BUS", price: 5000, color: '#f39c12', w: 65, h: 150, speed: 15 }
+};
+
+let car = { x: 0, y: 0, speed: 0, gear: 1, fuel: 100, dist: 0, steerAngle: 0 };
+let level = 1, gameActive = false, roadOffset = 0;
+let traffic = [], items = [], trees = [], keys = {up:false, down:false};
+
+// Multi-Touch Input Logic
+const touches = {};
+window.addEventListener('touchstart', (e) => {
+    for(let i=0; i<e.changedTouches.length; i++) {
+        let t = e.changedTouches[i];
+        touches[t.identifier] = { x: t.clientX, y: t.clientY };
+        handleInputs();
+    }
+}, {passive:false});
+
+window.addEventListener('touchmove', (e) => {
+    for(let i=0; i<e.changedTouches.length; i++) {
+        let t = e.changedTouches[i];
+        touches[t.identifier] = { x: t.clientX, y: t.clientY };
+        handleInputs();
+    }
+}, {passive:false});
+
+window.addEventListener('touchend', (e) => {
+    for(let i=0; i<e.changedTouches.length; i++) {
+        delete touches[e.changedTouches[i].identifier];
+        handleInputs();
+    }
+}, {passive:false});
+
+function handleInputs() {
+    keys.up = false; keys.down = false;
+    let foundSteering = false;
+    
+    for(let id in touches) {
+        let touch = touches[id];
+        // Pedal Detection
+        let accelRect = document.getElementById('btn-accel').getBoundingClientRect();
+        let brakeRect = document.getElementById('btn-brake').getBoundingClientRect();
+        
+        if(touch.x > accelRect.left && touch.x < accelRect.right && touch.y > accelRect.top) keys.up = true;
+        if(touch.x > brakeRect.left && touch.x < brakeRect.right && touch.y > brakeRect.top) keys.down = true;
+
+        // Steering Detection (Left Side)
+        if(touch.x < canvas.width/2) {
+            let wheelRect = document.getElementById('steering-wheel').getBoundingClientRect();
+            let center = wheelRect.left + wheelRect.width/2;
+            car.steerAngle = Math.max(-85, Math.min(85, touch.x - center));
+            document.getElementById('steering-wheel').style.transform = `rotate(${car.steerAngle}deg)`;
+            foundSteering = true;
+        }
+    }
+    if(!foundSteering) { car.steerAngle = 0; document.getElementById('steering-wheel').style.transform = 'rotate(0deg)'; }
+}
+
+function initMenu() {
+    document.getElementById('wallet-display').innerText = `Cash: $${userData.cash}`;
+    let list = document.getElementById('vehicle-list'); list.innerHTML = '';
+    for(let id in vehicles) {
+        let v = vehicles[id]; let isOwned = userData.owned.includes(id); let isSel = userData.selected === id;
+        list.innerHTML += `<div class="car-card ${isSel?'selected':''}" onclick="${isOwned?`selectCar('${id}')`:`buyCar('${id}')`}">
+            <div style="background:${v.color}; height:40px; width:18px; margin:auto; border:1px solid white;"></div>
+            <p style="font-size:10px; margin-top:5px;">${v.name}<br>${isOwned?(isSel?'[SEL]':'Owned'):'$'+v.price}</p>
+        </div>`;
+    }
+}
+function selectCar(id) { userData.selected = id; save(); initMenu(); }
+function buyCar(id) { if(userData.cash >= vehicles[id].price) { userData.cash -= vehicles[id].price; userData.owned.push(id); save(); initMenu(); } }
+function buyUpgrade(type) { let cost = type === 'engine' ? 500 : 300; if(userData.cash >= cost) { userData.cash -= cost; userData.upgrades[type]++; save(); initMenu(); } }
+
+function startGame() { document.getElementById('start-menu').style.display='none'; gameActive=true; car.x=canvas.width/2; car.y=canvas.height-180; car.fuel=100; car.dist=0; car.speed=0; car.gear=1; traffic=[]; items=[]; }
+
+function changeGear(dir, e) {
+    if(e) { e.preventDefault(); }
+    if(dir === 1 && car.gear < 6) car.gear++;
+    if(dir === -1 && car.gear > 1) car.gear--;
+    document.getElementById('gear-info').innerText = "GEAR: " + car.gear;
+}
+
+function spawn() {
+    if(!gameActive || car.speed < 1) return;
+    let rw = canvas.width * 0.85; let rx = (canvas.width - rw)/2;
+    if(Math.random() < 0.1) trees.push({ x: Math.random() > 0.5 ? rx - 70 : rx + rw + 20, y: -100 });
+    // Traffic Spawn Logic
+    if(Math.random() < 0.015 + level*0.005 && traffic.length < 2 + level) {
+        let lane = Math.floor(Math.random()*3);
+        traffic.push({ x: rx + (rw/6) + (lane * rw/3), y: -200, speed: 2 + level*0.4, w: 46, h: 85, color: '#3498db' });
+    }
+    // Items
+    if(Math.random() < 0.02) items.push({ x: rx + Math.random()*rw, y: -100, type: Math.random() > 0.4 ? 'cash' : 'fuel' });
+}
+
+function drawCar(x, y, w, h, color, isPlayer) {
+    ctx.save(); ctx.translate(x, y);
+    if(isPlayer) ctx.rotate(car.steerAngle * 0.0018);
+    ctx.fillStyle = color; ctx.fillRect(-w/2, -h/2, w, h);
+    ctx.fillStyle = "rgba(0,0,0,0.6)"; ctx.fillRect(-w/2+5, -h/2+15, w-10, 20); // Window
+    ctx.fillStyle = "#fff"; ctx.fillRect(-w/2+2, -h/2, 8, 4); ctx.fillRect(w/2-10, -h/2, 8, 4); // Lights
+    ctx.restore();
+}
+
+function update() {
+    if(!gameActive) return;
+    let v = vehicles[userData.selected];
+    if(keys.up) {
+        let top = (v.speed / 6) * car.gear;
+        if(car.speed < top) car.speed += 0.045 + (userData.upgrades.engine * 0.007);
+    } else car.speed *= 0.998;
+    if(keys.down) car.speed *= (0.88 + (userData.upgrades.brakes * 0.018));
+
+    car.dist += car.speed / 2000;
+    car.x += (car.steerAngle/85) * (car.speed * 1.05);
+    car.fuel -= (0.013 + level*0.003);
+    
+    if(Math.floor(car.dist/2.5)+1 > level) { level++; userData.cash += level*300; save(); }
+    roadOffset += car.speed;
+    spawn();
+
+    traffic.forEach((t, i) => {
+        t.y += (car.speed - t.speed);
+        if(Math.abs(car.x - t.x) < 42 && Math.abs(car.y - t.y) < 80) { gameActive=false; alert("MISSION FAILED: CRASHED"); location.reload(); }
+    });
+
+    items.forEach((it, i) => {
+        it.y += car.speed;
+        if(Math.abs(car.x - it.x) < 38 && Math.abs(car.y - it.y) < 38) {
+            if(it.type === 'fuel') car.fuel = Math.min(100, car.fuel+45);
+            else { userData.cash += (100 * level); save(); }
+            items.splice(i, 1);
+        }
+    });
+
+    if(car.fuel <= 0) { gameActive=false; alert("OUT OF FUEL!"); location.reload(); }
+    let rw = canvas.width * 0.85; let rx = (canvas.width - rw)/2;
+    if(car.x < rx+25) car.x = rx+25; if(car.x > rx+rw-25) car.x = rx+rw-25;
+
+    document.getElementById('fuel-fill').style.width = car.fuel + '%';
+    document.getElementById('speed-display').innerText = Math.round(car.speed * 12) + " km/h";
+    document.getElementById('level-info').innerText = `LEVEL: ${level} (${car.dist.toFixed(2)} km)`;
+    document.getElementById('score-display').innerText = `$${userData.cash}`;
+}
+
+function draw() {
+    ctx.clearRect(0,0,canvas.width,canvas.height);
+    let rw = canvas.width * 0.85; let rx = (canvas.width - rw)/2;
+    ctx.fillStyle="#1b5e20"; ctx.fillRect(0,0,canvas.width,canvas.height); // Grass
+    ctx.fillStyle="#222"; ctx.fillRect(rx,0,rw,canvas.height); // Road
+    
+    ctx.strokeStyle="rgba(255,255,255,0.4)"; ctx.setLineDash([60,60]); ctx.lineDashOffset = -roadOffset;
+    ctx.lineWidth = 4; ctx.beginPath();
+    ctx.moveTo(rx+rw/3, 0); ctx.lineTo(rx+rw/3, canvas.height);
+    ctx.moveTo(rx+(rw/3)*2, 0); ctx.lineTo(rx+(rw/3)*2, canvas.height); ctx.stroke();
+
+    items.forEach(it => {
+        if(it.type === 'cash') {
+            ctx.fillStyle = "#ffd700"; ctx.beginPath(); ctx.arc(it.x, it.y, 16, 0, Math.PI*2); ctx.fill();
+            ctx.strokeStyle = "#b8860b"; ctx.lineWidth = 3; ctx.stroke();
+            ctx.fillStyle = "#000"; ctx.font = "bold 14px Arial"; ctx.fillText("$", it.x-5, it.y+5);
+        } else {
+            ctx.fillStyle = "#4caf50"; ctx.fillRect(it.x-15, it.y-15, 30, 30);
+            ctx.fillStyle = "#fff"; ctx.fillText("⛽", it.x-8, it.y+5);
+        }
+    });
+    
+    trees.forEach(t => { ctx.fillStyle="#0a3d12"; ctx.beginPath(); ctx.moveTo(t.x, t.y); ctx.lineTo(t.x-25, t.y+50); ctx.lineTo(t.x+25, t.y+50); ctx.fill(); });
+    traffic.forEach(t => drawCar(t.x, t.y, t.w, t.h, t.color, false));
+    drawCar(car.x, car.y, vehicles[userData.selected].w, vehicles[userData.selected].h, vehicles[userData.selected].color, true);
+
+    update(); requestAnimationFrame(draw);
+}
+initMenu(); draw();
+</script>
+</body>
+</html>
